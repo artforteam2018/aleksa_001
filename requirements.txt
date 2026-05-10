@@ -1,0 +1,20 @@
+# voice_assistant.py
+# Нужен Python 3.11+ (иначе pip отдаёт старый mlx-audio без Qwen3-TTS).
+# TTS (mlx-audio) — только macOS + Apple Silicon.
+#
+# venv: /opt/homebrew/bin/python3.11 -m venv .venv
+
+python-dotenv>=1.0.0
+sounddevice>=0.5.0
+soundfile>=0.12.0
+numpy>=1.24.0
+faster-whisper>=1.0.0
+mlx-audio>=0.4.0
+openwakeword==0.5.0
+# ESP «голова»: USB-UART (eyes.py).
+pyserial>=3.5
+openai>=1.0.0
+pillow>=10.0.0
+requests>=2.31.0
+opencv-python>=4.8.0
+mediapipe>=0.10.30
