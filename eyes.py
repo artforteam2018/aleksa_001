@@ -4,7 +4,6 @@
   emotion     одна буква: n h s a u y t z l i
   взгляд      L:x,y       (тот же диапазон, что раньше на /look)
   сервы       S:pan,tilt  (0–180)
-  покачивание W:on | W:off
   Wi-Fi       WIFI        (на стороне ESP, опционально)
 
 Если порт не открывается, методы становятся no-op — ассистент работает без железа.
@@ -102,9 +101,6 @@ class Eyes:
         pan = max(0, min(180, int(pan)))
         tilt = max(0, min(180, int(tilt)))
         self._run_line(f"S:{pan},{tilt}")
-
-    def servo_wobble(self, on: bool) -> None:
-        self._submit_fire_and_forget(f"W:{'on' if on else 'off'}")
 
     # --- Дремота при ожидании wake word ---------------------------------
 

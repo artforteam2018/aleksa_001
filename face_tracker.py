@@ -377,7 +377,6 @@ class FaceTracker:
         ts = int(_time.time() * 1000) % 100000
         print(f"🔍 [t={ts}] Режим: поиск лица")
         self._mode = "search"
-        self._eyes.servo_wobble(False)
         self._eyes.look_at(PUPIL_CENTER_X, PUPIL_CENTER_Y)
         self._reset_search_state()
         self._do_scan_step(now)
@@ -446,7 +445,6 @@ class FaceTracker:
         self._last_face_ts   = now
         self._last_servo_ts  = now + TRACK_SETTLE_SEC  # блокируем серво на паузу после входа
         self._last_look_ts   = 0.0
-        self._eyes.servo_wobble(True)
 
         # сохраняем снимок для HTTP-превью
         if self._last_frame is not None and self._last_rect is not None:

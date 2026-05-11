@@ -7,18 +7,13 @@
 #include <ESP32Servo.h>
 
 // Два сервопривода: ШИМ-сигнал на GPIO 
-#define SERVO1_PIN 25
-#define SERVO2_PIN 26
-#define SERVO_MIN_US 500
-#define SERVO_MAX_US 2500
-// Механический центр покачивания (0–180°).
-#define SERVO1_CENTER 180 //ROUTE 
-#define SERVO2_CENTER 90 //DOWN
-// Плавное покачивание влево-вправо вокруг центра (servoAngle1/2 из /servo и S:, по умолчанию = *_CENTER).
-#define SERVO_SWING_AMPLITUDE_2 1
-#define SERVO_SWING_AMPLITUDE 1
-#define SERVO_SWING_RAD_PER_MS_2 0.0010f
-#define SERVO_SWING_RAD_PER_MS 0.0020f
+#define SERVO1_PIN 25 // Поворотный сервопривод
+#define SERVO2_PIN 26 // Наклонный сервопривод
+#define SERVO_MIN_US 500 //стандартные диапазоны импульсов
+#define SERVO_MAX_US 2500 //стандартные диапазоны импульсов
+// Центр по умолчанию до первой команды /servo или S: (0–180°).
+#define SERVO1_CENTER 180 
+#define SERVO2_CENTER 90 
 
 Servo servo1;
 Servo servo2;
@@ -34,6 +29,11 @@ int servoAngle2 = SERVO2_CENTER;
 
 #define OLED_WIDTH  128
 #define OLED_HEIGHT 64
+// Два независимых I2C: левый OLED (eye1), правый OLED (eye2).
+#define OLED1_I2C_SDA 21
+#define OLED1_I2C_SCL 22
+#define OLED2_I2C_SDA 19
+#define OLED2_I2C_SCL 18
 
 TwoWire I2C_1 = TwoWire(0);
 TwoWire I2C_2 = TwoWire(1);
@@ -46,8 +46,6 @@ WebServer server(80);
 int pupilX1 = 64, pupilY1 = 32;
 int pupilX2 = 64, pupilY2 = 32;
 int targetX = 64, targetY = 32;
-bool externalLook = false;
-unsigned long lastExternalLook = 0;
 
 enum Emotion {
   EMO_NEUTRAL = 0,
@@ -67,14 +65,12 @@ unsigned long sleepAnimStart = 0;
 unsigned long thinkAnimStart = 0;
 bool mdnsStarted = false;
 bool httpServerStarted = false;
-// Покачивание серво; выключается face_tracker при поиске лица (POST /servo_wobble off).
-bool servoWobbleEnabled = true;
 
 void setEmotion(Emotion emo);
 void startMdnsIfNeeded();
 void setupHttpServer();
 void applyServoAngles(int a1, int a2);
-void refreshServosWithWobble();
+void refreshServos();
 
 void drawEye(Adafruit_SSD1306 &display, int px, int py, Emotion emo, bool isLeft, uint8_t blinkPhase) {
   display.clearDisplay();
@@ -308,11 +304,11 @@ case EMO_HAPPY: {
       display.fillCircle(cx, eyeCY, eyeR, SSD1306_WHITE);
       display.drawCircle(cx, eyeCY, eyeR + 1, SSD1306_WHITE);
 
-      int wobbleX = (int)(sin(t * 0.012) * 3);
-      int wobbleY = (int)(cos(t * 0.014) * 2);
+      int pupilDriftX = (int)(sin(t * 0.012) * 3);
+      int pupilDriftY = (int)(cos(t * 0.014) * 2);
       int pupilR = 5;
-      int dx = px + wobbleX;
-      int dy = py + wobbleY;
+      int dx = px + pupilDriftX;
+      int dy = py + pupilDriftY;
       int maxOff = eyeR - pupilR - 1;
       dx = constrain(dx, cx - maxOff, cx + maxOff);
       dy = constrain(dy, eyeCY - maxOff, eyeCY + maxOff);
@@ -364,9 +360,9 @@ case EMO_HAPPY: {
           display.drawLine(36, 14 - raise + k, 56, 8 - raise + k, SSD1306_WHITE);
         }
       } else {
-        int wobble = (int)(sin(ta * 0.003) * 1);
+        int browDrift = (int)(sin(ta * 0.003) * 1);
         for (int k = 0; k < 2; k++) {
-          display.drawLine(72, 8 + wobble + k, 94, 10 + wobble + k, SSD1306_WHITE);
+          display.drawLine(72, 8 + browDrift + k, 94, 10 + browDrift + k, SSD1306_WHITE);
         }
       }
 
@@ -509,15 +505,15 @@ case EMO_HAPPY: {
 
       int earCX = isLeft ? 10 : OLED_WIDTH - 11;
       int earCY = cy;
-      int earWobble = (int)(sin(t * 0.012) * 1);
+      int earBobY = (int)(sin(t * 0.012) * 1);
 
-      display.drawCircle(earCX, earCY + earWobble, 7, SSD1306_WHITE);
-      display.drawCircle(earCX, earCY + earWobble, 5, SSD1306_WHITE);
-      display.fillCircle(earCX, earCY + earWobble, 1, SSD1306_WHITE);
+      display.drawCircle(earCX, earCY + earBobY, 7, SSD1306_WHITE);
+      display.drawCircle(earCX, earCY + earBobY, 5, SSD1306_WHITE);
+      display.fillCircle(earCX, earCY + earBobY, 1, SSD1306_WHITE);
       if (isLeft) {
-        display.drawFastVLine(earCX + 3, earCY - 1 + earWobble, 3, SSD1306_WHITE);
+        display.drawFastVLine(earCX + 3, earCY - 1 + earBobY, 3, SSD1306_WHITE);
       } else {
-        display.drawFastVLine(earCX - 3, earCY - 1 + earWobble, 3, SSD1306_WHITE);
+        display.drawFastVLine(earCX - 3, earCY - 1 + earBobY, 3, SSD1306_WHITE);
       }
 
       int wavePhase = (t / 50) % 36;
@@ -622,7 +618,7 @@ void handleRoot() {
   String body = "voice-robot OK\n";
   body += "IP: " + WiFi.localIP().toString() + "\n";
   body += "Status: /status\n";
-  body += "Servos POST /servo: центр angle1,angle2 (0-180); покачивание POST /servo_wobble on|off\n";
+  body += "Servos POST /servo: angle1,angle2 (0-180)\n";
   server.send(200, "text/plain", body);
 }
 
@@ -632,8 +628,7 @@ void handleStatus() {
   json += "\"ip\":\"" + WiFi.localIP().toString() + "\",";
   json += "\"emotion\":" + String((int)currentEmotion) + ",";
   json += "\"servo1\":" + String(servoAngle1) + ",";
-  json += "\"servo2\":" + String(servoAngle2) + ",";
-  json += "\"servo_wobble\":" + String(servoWobbleEnabled ? "true" : "false");
+  json += "\"servo2\":" + String(servoAngle2);
   json += "}";
   server.send(200, "application/json", json);
 }
@@ -665,8 +660,6 @@ void handleLook() {
     y = constrain(y, 22, 42);   // Y: 22-42 (центр 32, диапазон ±10 = 20 пикселей)
     targetX = x;
     targetY = y;
-    externalLook = true;
-    lastExternalLook = millis();
     sendOk("look:" + String(x) + "," + String(y));
   } else {
     server.send(400, "text/plain", "format: x,y");
@@ -683,18 +676,9 @@ void applyServoAngles(int a1, int a2) {
   servoAngle2 = constrain(a2, 0, 180);
 }
 
-void refreshServosWithWobble() {
-  if (!servoWobbleEnabled) {
-    servo1.write(servoAngle1);
-    servo2.write(servoAngle2);
-    return;
-  }
-  float ph = millis() * SERVO_SWING_RAD_PER_MS;
-  float ph2 = millis() * SERVO_SWING_RAD_PER_MS_2;
-  int off1 = (int)(SERVO_SWING_AMPLITUDE_2 * sin(ph2));
-  int off2 = (int)(SERVO_SWING_AMPLITUDE * sin(ph + 1.0f));
-  servo1.write(constrain(servoAngle1 + off1, 0, 180));
-  servo2.write(constrain(servoAngle2 + off2, 0, 180));
+void refreshServos() {
+  servo1.write(servoAngle1);
+  servo2.write(servoAngle2);
 }
 
 void setupServos() {
@@ -705,7 +689,7 @@ void setupServos() {
   servo1.attach(SERVO1_PIN, SERVO_MIN_US, SERVO_MAX_US);
   servo2.attach(SERVO2_PIN, SERVO_MIN_US, SERVO_MAX_US);
   applyServoAngles(SERVO1_CENTER, SERVO2_CENTER);
-  refreshServosWithWobble();
+  refreshServos();
 }
 
 void handleServo() {
@@ -720,21 +704,6 @@ void handleServo() {
   } else {
     server.send(400, "text/plain", "format: angle1,angle2 (0-180 each)");
   }
-}
-
-void handleServoWobble() {
-  String b = requestBody();
-  b.trim();
-  b.toLowerCase();
-  if (b == "on" || b == "1" || b == "true") {
-    servoWobbleEnabled = true;
-  } else if (b == "off" || b == "0" || b == "false") {
-    servoWobbleEnabled = false;
-  } else {
-    server.send(400, "text/plain", "body: on or off");
-    return;
-  }
-  sendOk(servoWobbleEnabled ? "servo_wobble:on" : "servo_wobble:off");
 }
 
 void startMdnsIfNeeded() {
@@ -765,7 +734,6 @@ void setupHttpServer() {
   server.on("/look", HTTP_POST, handleLook);
   server.on("/wifi", HTTP_POST, handleWifi);
   server.on("/servo", HTTP_POST, handleServo);
-  server.on("/servo_wobble", HTTP_POST, handleServoWobble);
   server.begin();
   httpServerStarted = true;
   Serial.println("HTTP server OK");
@@ -781,8 +749,8 @@ void setEmotion(Emotion emo) {
 
 void setup() {
   Serial.begin(115200);
-  I2C_1.begin(21, 22);
-  I2C_2.begin(19, 18);
+  I2C_1.begin(OLED1_I2C_SDA, OLED1_I2C_SCL);
+  I2C_2.begin(OLED2_I2C_SDA, OLED2_I2C_SCL);
 
   if (!eye1.begin(SSD1306_SWITCHCAPVCC, 0x3C, false, false)) {
     Serial.println("OLED 1 не найден!");
@@ -794,7 +762,7 @@ void setup() {
   }
 
   setupServos();
-  Serial.println("READY (OLED eyes + HTTP + Serial; Python: L:/S:/W:)");
+  Serial.println("READY (OLED eyes + HTTP + Serial; Python: L:/S:)");
   ensureWifi();
   setupHttpServer();
 
@@ -833,7 +801,7 @@ void loop() {
         Serial.print(" tilt=");
         Serial.println(a2);
         applyServoAngles(a1, a2);
-        refreshServosWithWobble();
+        refreshServos();
       }
     } else if (cmd.startsWith("L:")) {
       String rest = cmd.substring(2);
@@ -846,17 +814,6 @@ void loop() {
         y = constrain(y, 22, 42);
         targetX = x;
         targetY = y;
-        externalLook = true;
-        lastExternalLook = millis();
-      }
-    } else if (cmd.startsWith("W:")) {
-      String rest = cmd.substring(2);
-      rest.trim();
-      rest.toLowerCase();
-      if (rest == "on" || rest == "1" || rest == "true") {
-        servoWobbleEnabled = true;
-      } else if (rest == "off" || rest == "0" || rest == "false") {
-        servoWobbleEnabled = false;
       }
     }
   }
@@ -894,7 +851,7 @@ void loop() {
   drawEye(eye1, pupilX1, pupilY1, currentEmotion, true, blinkPhase);
   drawEye(eye2, pupilX2, pupilY2, currentEmotion, false, blinkPhase);
 
-  refreshServosWithWobble();
+  refreshServos();
 
   delay(15);
 }
