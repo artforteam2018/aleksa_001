@@ -1,13 +1,25 @@
 import queue
 import threading
+from pathlib import Path
 
 import numpy as np
+import soundfile as sf
 from mlx_audio.tts.utils import load_model
 
-from config import REF_AUDIO, REF_TEXT, TTS_SAMPLE_RATE
-from external_playback import play_samples_external
-from llm import ollama_query
-from prompts import VOICE_PROMPT
+from config import ESP32_AUDIO_HOST, ESP32_AUDIO_PORT, REF_AUDIO, REF_TEXT, TTS_SAMPLE_RATE, YES_ACK_WAV
+from esp_audio import stream_samples
+
+
+def load_wav(path: Path) -> np.ndarray:
+    data, sr = sf.read(str(path), dtype="float32")
+    if data.ndim > 1:
+        data = data.mean(axis=1)
+    if int(sr) != TTS_SAMPLE_RATE:
+        n = max(1, int(len(data) * TTS_SAMPLE_RATE / sr))
+        x_old = np.linspace(0.0, 1.0, num=len(data), endpoint=False)
+        x_new = np.linspace(0.0, 1.0, num=n, endpoint=False)
+        data = np.interp(x_new, x_old, np.asarray(data, dtype=np.float32))
+    return np.asarray(data, dtype=np.float32)
 
 
 class SpeechSynthesizer:
@@ -19,18 +31,20 @@ class SpeechSynthesizer:
         self._stop_flag = False
         self._mlx_worker = threading.Thread(target=self._mlx_worker_loop, daemon=True)
         self._mlx_worker.start()
-        if not self._model_ready.wait(timeout=180):
-            raise RuntimeError("TTS: модель не загрузилась за отведённое время")
+        self._model_ready.wait()
 
         self._audio_queue: queue.Queue = queue.Queue()
         self._done_event = threading.Event()
-        print("🔊 Воспроизведение: внешний процесс (afplay / paplay / aplay).")
+        if not ESP32_AUDIO_HOST:
+            raise RuntimeError("Задай ESP32_AUDIO_HOST в .env")
+        print(f"🔊 Воспроизведение: ESP {ESP32_AUDIO_HOST}:{ESP32_AUDIO_PORT}")
         self._player = threading.Thread(target=self._play_worker, daemon=True)
         self._player.start()
+        self._ack_audio = load_wav(YES_ACK_WAV)
 
     def _mlx_worker_loop(self) -> None:
         print("Загружаю Qwen3-TTS...")
-        tts = load_model("mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit")
+        tts = load_model("mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit")
         self._model_ready.set()
 
         while not self._stop_flag:
@@ -41,73 +55,37 @@ class SpeechSynthesizer:
             if item is None:
                 break
 
-            kind = item[0]
-            holder: list = item[-2]
-            evt: threading.Event = item[-1]
+            text, holder, evt = item
             try:
-                if kind == "quick":
-                    text = item[1]
-                    results = list(
-                        tts.generate(
-                            text=text,
-                            voice="Ryan",
-                            ref_audio=REF_AUDIO,
-                            ref_text=REF_TEXT,
-                            language="Russian",
-                        )
+                results = list(
+                    tts.generate(
+                        text=text,
+                        ref_audio=REF_AUDIO,
+                        ref_text=REF_TEXT,
+                        language="Russian",
                     )
-                    holder.append(results[0].audio)
-                elif kind == "full":
-                    text = item[1]
-                    user_text = item[2]
-                    voice_description = item[3]
-                    if not voice_description:
-                        source = user_text if user_text else text
-                        voice_description = get_voice_description(source)
-                    print(f"🎭 Интонация: {voice_description}")
-                    results = list(
-                        tts.generate(
-                            text=text,
-                            voice="Ryan",
-                            instruct=voice_description,
-                            ref_audio=REF_AUDIO,
-                            ref_text=REF_TEXT,
-                            language="Russian",
-                        )
-                    )
-                    holder.append(results[0].audio)
-                else:
-                    holder.append(ValueError(f"unknown TTS job {kind!r}"))
+                )
+                holder.append(results[0].audio)
             except Exception as e:
                 holder.append(e)
             finally:
                 evt.set()
 
-    def synthesize_quick(self, text: str):
-        """Быстрый синтез без адаптивной интонации (безопасно из любого потока)."""
+    def synthesize(self, text: str):
+        """Синтез голосом из reference_voice.wav (безопасно из любого потока)."""
         holder: list = []
         evt = threading.Event()
-        self._mlx_queue.put(("quick", text, holder, evt))
+        self._mlx_queue.put((text, holder, evt))
         evt.wait()
         if not holder:
             raise RuntimeError("TTS worker завершился до ответа")
-        err_or_audio = holder[0]
-        if isinstance(err_or_audio, Exception):
-            raise err_or_audio
-        return err_or_audio
+        result = holder[0]
+        if isinstance(result, Exception):
+            raise result
+        return result
 
-    def synthesize(self, text: str, user_text=None, voice_description=None):
-        """Синтез клонированным голосом с адаптивной интонацией (безопасно из любого потока)."""
-        holder: list = []
-        evt = threading.Event()
-        self._mlx_queue.put(("full", text, user_text, voice_description, holder, evt))
-        evt.wait()
-        if not holder:
-            raise RuntimeError("TTS worker завершился до ответа")
-        err_or_audio = holder[0]
-        if isinstance(err_or_audio, Exception):
-            raise err_or_audio
-        return err_or_audio
+    def play_ack(self) -> None:
+        self.play(self._ack_audio)
 
     def _play_worker(self):
         while not self._stop_flag:
@@ -120,15 +98,15 @@ class SpeechSynthesizer:
             audio, signal_done = item
             try:
                 audio_np = np.asarray(audio, dtype=np.float32)
-                if not play_samples_external(audio_np, TTS_SAMPLE_RATE):
-                    print("⚠️ Внешний плеер не воспроизвёл (нет afplay/paplay/aplay или ошибка).")
+                ok = stream_samples(audio_np, TTS_SAMPLE_RATE)
+                if not ok:
+                    print("⚠️ Звук на ESP не воспроизведён — проверь Wi‑Fi, IP и Max98357 (SD→GND).")
             except Exception as e:
                 print(f"⚠️ Ошибка воспроизведения: {e}")
             if signal_done:
                 self._done_event.set()
 
     def play(self, audio) -> None:
-        """Воспроизвести аудио в потоке плеера и дождаться окончания."""
         audio_np = np.asarray(audio, dtype=np.float32)
         self._done_event.clear()
         self._audio_queue.put((audio_np, True))
@@ -140,7 +118,3 @@ class SpeechSynthesizer:
         self._mlx_worker.join(timeout=30)
         self._audio_queue.put(None)
         self._player.join(timeout=5)
-
-
-def get_voice_description(text: str) -> str:
-    return ollama_query(f"{VOICE_PROMPT}\n\nТекст: {text}")

@@ -22,11 +22,10 @@ _JSON_RESP_INSTRUCTION = (
     "Верни СТРОГО JSON без markdown и пояснений:\n"
     "{\n"
     '  "spoken_text": "основной ответ пользователю — его озвучит голос",\n'
-    '  "emotion": "одна буква: n/h/s/a/u/y/l",\n'
-    '  "voice_description": "one short English sentence for TTS intonation или null"\n'
+    '  "emotion": "одна буква: n/h/s/a/u/y/l"\n'
     "}\n"
     "spoken_text формулируй так, чтобы звучало естественно вслух.\n"
-    "emotion и voice_description — только по текущему вопросу и ответу, не по истории."
+    "emotion — только по текущему вопросу и ответу, не по истории."
 )
 
 
@@ -34,7 +33,6 @@ _JSON_RESP_INSTRUCTION = (
 class AssistantResponse:
     answer: str
     emotion: str
-    voice_description: str | None = None
 
 
 class AssistantLLM:
@@ -110,12 +108,9 @@ class AssistantLLM:
         emotion = str(data.get("emotion") or "n").strip().lower()[:1]
         if emotion not in EMOTION_LETTERS:
             emotion = "n"
-        voice_description = str(data.get("voice_description") or "").strip() or None
-
         return AssistantResponse(
             answer=answer,
             emotion=emotion,
-            voice_description=voice_description,
         )
 
     def _local_respond(self, user_text: str) -> AssistantResponse:
@@ -136,7 +131,6 @@ class AssistantLLM:
         return AssistantResponse(
             answer=answer,
             emotion=emotion,
-            voice_description=_none_if_empty(data.get("voice_description")),
         )
 
     def _format_history_for_local(self) -> str:
@@ -176,15 +170,6 @@ def _parse_json_object(raw: str) -> dict:
         return json.loads(match.group(0))
     except json.JSONDecodeError:
         return {}
-
-
-def _none_if_empty(value) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    if not text or text.lower() in {"none", "null", "нет", "не нужно"}:
-        return None
-    return text
 
 
 def get_emotion(response_text: str, user_text: str) -> str:

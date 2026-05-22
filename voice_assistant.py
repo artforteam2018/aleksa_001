@@ -1,6 +1,5 @@
 from config import VOICE_LLM_PROVIDER
 from eyes import Eyes
-from face_tracker import FaceTracker
 from llm import AssistantLLM
 from recorder import SpeechRecognizer
 from speech import SpeechSynthesizer
@@ -13,36 +12,20 @@ eyes.set_emotion("n")
 print("Загружаю синтез речи...")
 synthesizer = SpeechSynthesizer()
 
-def on_face_found() -> None:
-    try:
-        audio = synthesizer.synthesize_quick("Я тебя вижу")
-        synthesizer.play(audio)
-    except Exception as e:
-        print(f"⚠️  Фраза при обнаружении лица: {e}")
-
-
-face_tracker = FaceTracker(
-    eyes=eyes,
-    on_face_detected=lambda x, y: eyes.look_at(x, y),
-    on_face_found=on_face_found,
-)
-
 llm = AssistantLLM(VOICE_LLM_PROVIDER)
 recognizer = SpeechRecognizer()
 wake_listener = WakeWordListener()
 
-print("✅ Готово! Скажи 'Alexa' чтобы начать (Ctrl+C = выход)")
-
-print("👂 Слушаю wake word...")
-face_tracker.start()
+print("✅ Готово! Скажи 'Alexa' (Ctrl+C = выход)")
+eyes.start_dozing()
 
 try:
     while True:
         wake_listener.listen()
 
+        eyes.stop_dozing()
         eyes.set_emotion("t")
-        ack_audio = synthesizer.synthesize_quick("Да?")
-        synthesizer.play(ack_audio)
+        synthesizer.play_ack()
 
         eyes.set_emotion("i")
         audio = recognizer.record_with_vad()
@@ -63,14 +46,9 @@ try:
 
             response_audio = None
             if response:
-                response_audio = synthesizer.synthesize(
-                    response,
-                    user_text=text,
-                    voice_description=assistant_response.voice_description,
-                )
+                response_audio = synthesizer.synthesize(response)
 
             llm.remember(text, response)
-
             eyes.set_emotion(emotion)
 
             if response_audio is not None:
@@ -79,8 +57,9 @@ try:
             print("Не расслышал")
             eyes.set_emotion("s")
 
+        eyes.start_dozing()
         print("👂 Слушаю wake word...")
 finally:
-    face_tracker.stop()
+    eyes.stop_dozing()
     synthesizer.close()
     eyes.close()
